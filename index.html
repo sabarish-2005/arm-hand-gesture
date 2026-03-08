@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Hand Gesture · 3D Robotic Arm Simulator</title>
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- ─────────────────────────────────────────────────────────────────────────
+       IMPORTANT: This project requires a local HTTP server to load MediaPipe's
+       WebAssembly modules correctly. Open a terminal in this folder and run:
+
+         python3 -m http.server 8080
+         → then visit: http://localhost:8080
+
+       Or with Node.js:  npx serve .
+       Or VS Code:       "Live Server" extension → Open with Live Server
+  ─────────────────────────────────────────────────────────────────────────── -->
+
+  <!-- Three.js r128 + OrbitControls -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+  <!-- MediaPipe Hands + Camera utilities + Drawing utilities -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3/drawing_utils.js"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.js"
+          crossorigin="anonymous"></script>
+
+  <!-- Application modules (loaded in dependency order) -->
+  <script src="utils.js"              defer></script>
+  <script src="cameraManager.js"      defer></script>
+  <script src="gestureDetector.js"    defer></script>
+  <script src="robotArmModel.js"      defer></script>
+  <script src="robotArmController.js" defer></script>
+  <script src="main.js"               defer></script>
+</head>
+
+<body>
+
+<!-- ══════════════════════════════════════════════════════════════════════════
+     LOADING OVERLAY — displayed while subsystems initialize
+═══════════════════════════════════════════════════════════════════════════ -->
+<div class="loading-overlay" id="loading-overlay">
+  <div class="loading-logo">🦾 ROBOSIM</div>
+  <div class="loading-bar-track">
+    <div class="loading-bar-fill"></div>
+  </div>
+  <div class="loading-text">Initializing AI Systems…</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════
+     MAIN APPLICATION SHELL
+═══════════════════════════════════════════════════════════════════════════ -->
+<div class="app-shell">
+
+  <!-- ─────────────────────────────────────────────────────────────────────
+       HEADER
+  ───────────────────────────────────────────────────────────────────────── -->
+  <header class="app-header">
+
+    <div class="header-left">
+      <div class="logo-mark">🦾</div>
+      <div>
+        <div class="app-title">AI GESTURE ROBOTIC ARM SIMULATOR</div>
+        <div class="app-subtitle">MediaPipe · Three.js · WebGL · Real-Time CV</div>
+      </div>
+    </div>
+
+    <div class="header-center">
+      <nav class="nav-pills">
+        <div class="nav-pill active">LIVE</div>
+        <div class="nav-pill">6-DOF ARM</div>
+        <div class="nav-pill">HAND TRACK</div>
+      </nav>
+    </div>
+
+    <div class="header-right">
+      <div class="status-pill">
+        <span id="status-dot"></span>
+        <span id="status-text">Booting…</span>
+      </div>
+      <div class="fps-badge" id="fps-counter">— FPS</div>
+    </div>
+
+  </header>
+
+  <!-- ─────────────────────────────────────────────────────────────────────
+       MAIN CONTENT AREA
+  ───────────────────────────────────────────────────────────────────────── -->
+  <main class="app-main">
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         LEFT PANEL — Camera Feed + Gesture Status
+    ════════════════════════════════════════════════════════════════════ -->
+    <section class="panel panel-camera">
+
+      <div class="panel-header">
+        <span class="panel-label">📷 CAMERA INPUT</span>
+        <span class="panel-tag">MEDIAPIPE HANDS · 21 LANDMARKS</span>
+      </div>
+
+      <!-- Live webcam canvas with landmark overlay -->
+      <div class="camera-viewport">
+        <video id="video-input" autoplay muted playsinline></video>
+        <canvas id="landmark-canvas"></canvas>
+
+        <!-- HUD corner brackets -->
+        <div class="camera-corner tl"></div>
+        <div class="camera-corner tr"></div>
+        <div class="camera-corner bl"></div>
+        <div class="camera-corner br"></div>
+      </div>
+
+      <!-- ── Gesture status panel ────────────────────────────────────── -->
+      <div class="gesture-panel" id="gesture-badge">
+
+        <!-- Current gesture badge -->
+        <div class="gesture-badge" id="gesture-badge-inner">
+          <div class="gesture-icon" id="gesture-icon">—</div>
+          <div>
+            <div class="gesture-name" id="gesture-name">NO HAND DETECTED</div>
+            <div class="gesture-desc" id="gesture-desc">Show your hand to the camera</div>
+          </div>
+        </div>
+
+        <!-- Confidence -->
+        <div class="mini-label">CONFIDENCE</div>
+        <div class="progress-track">
+          <div class="progress-fill" id="confidence-bar" style="width:0%"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+          <span class="monospace text-dim" style="font-size:9px" id="confidence-val">0%</span>
+        </div>
+
+        <!-- Hand XY position indicators -->
+        <div class="hand-pos-grid">
+          <div class="hand-pos-item">
+            <div class="mini-label">HAND X (L←→R)</div>
+            <div class="hand-pos-bar-track">
+              <div class="hand-pos-bar" id="hand-x-bar" style="width:50%"></div>
+            </div>
+            <div class="hand-pos-row">
+              <span class="mini-label">HORIZONTAL</span>
+              <span class="hand-pos-val" id="hand-x-val">0.50</span>
+            </div>
+          </div>
+          <div class="hand-pos-item">
+            <div class="mini-label">HAND Y (↑↓)</div>
+            <div class="hand-pos-bar-track">
+              <div class="hand-pos-bar" id="hand-y-bar" style="width:50%"></div>
+            </div>
+            <div class="hand-pos-row">
+              <span class="mini-label">VERTICAL</span>
+              <span class="hand-pos-val" id="hand-y-val">0.50</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         CENTER PANEL — Three.js 3D Robot Arm Scene
+    ════════════════════════════════════════════════════════════════════ -->
+    <section class="panel panel-scene">
+
+      <div class="panel-header">
+        <span class="panel-label">🤖 3D ROBOTIC ARM — 6-DOF SIMULATION</span>
+        <span class="panel-tag">THREE.JS · WEBGL · REAL-TIME</span>
+      </div>
+
+      <!-- Three.js canvas -->
+      <div class="scene-viewport">
+        <canvas id="robot-canvas"></canvas>
+
+        <!-- Scene overlay labels -->
+        <div class="scene-label bottom-left">
+          BASE · SHOULDER · ELBOW · WRIST-P · WRIST-R · GRIP
+        </div>
+        <div class="scene-label bottom-right">
+          DRAG TO ORBIT · SCROLL TO ZOOM
+        </div>
+        <div class="scene-controls-hint">
+          🖱 DRAG = ORBIT &nbsp;|&nbsp; ⚙ SCROLL = ZOOM
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         RIGHT PANEL — Telemetry + Gesture Guide
+    ════════════════════════════════════════════════════════════════════ -->
+    <aside class="panel panel-telemetry">
+
+      <!-- ── Joint Angle Readouts ───────────────────────────────────── -->
+      <div class="tele-section">
+        <div class="tele-section-title">JOINT TELEMETRY</div>
+
+        <div class="joint-row">
+          <span class="joint-name">BASE</span>
+          <div class="joint-bar-track"><div class="joint-bar" id="bar-base" style="width:50%"></div></div>
+          <span class="joint-value" id="joint-base">0.0°</span>
+        </div>
+
+        <div class="joint-row">
+          <span class="joint-name">SHOULDER</span>
+          <div class="joint-bar-track"><div class="joint-bar" id="bar-shoulder" style="width:50%"></div></div>
+          <span class="joint-value" id="joint-shoulder">0.0°</span>
+        </div>
+
+        <div class="joint-row">
+          <span class="joint-name">ELBOW</span>
+          <div class="joint-bar-track"><div class="joint-bar" id="bar-elbow" style="width:40%"></div></div>
+          <span class="joint-value" id="joint-elbow">0.0°</span>
+        </div>
+
+        <div class="joint-row">
+          <span class="joint-name">WRIST-P</span>
+          <div class="joint-bar-track"><div class="joint-bar" id="bar-wrist-p" style="width:50%"></div></div>
+          <span class="joint-value" id="joint-wrist-p">0.0°</span>
+        </div>
+
+        <div class="joint-row">
+          <span class="joint-name">WRIST-R</span>
+          <div class="joint-bar-track"><div class="joint-bar" id="bar-wrist-r" style="width:50%"></div></div>
+          <span class="joint-value" id="joint-wrist-r">0.0°</span>
+        </div>
+
+        <div class="joint-row">
+          <span class="joint-name">GRIPPER</span>
+          <div class="joint-bar-track"><div class="joint-bar joint-gripper-bar" id="bar-gripper" style="width:10%"></div></div>
+          <span class="joint-value joint-gripper-val" id="joint-gripper">0%</span>
+        </div>
+
+      </div>
+
+      <!-- ── Command Log ─────────────────────────────────────────────── -->
+      <div class="tele-section">
+        <div class="tele-section-title">COMMAND LOG</div>
+        <div id="cmd-log">
+          <div class="log-entry">
+            <span class="log-time">--:--:--</span>
+            <span class="log-icon">🔌</span>
+            <span class="log-gesture" style="color:#607090">SYSTEM READY</span>
+            <span class="log-conf">—</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Gesture Reference Guide ────────────────────────────────── -->
+      <div class="tele-section">
+        <div class="tele-section-title">GESTURE GUIDE</div>
+        <div class="gesture-guide">
+
+          <div class="guide-row">
+            <span class="guide-icon">✋</span>
+            <div class="guide-info">
+              <div class="guide-name">OPEN PALM</div>
+              <div class="guide-action">Position control — arm follows hand</div>
+            </div>
+          </div>
+
+          <div class="guide-row">
+            <span class="guide-icon">✊</span>
+            <div class="guide-info">
+              <div class="guide-name">CLOSED FIST</div>
+              <div class="guide-action">Hold — freeze all joints</div>
+            </div>
+          </div>
+
+          <div class="guide-row">
+            <span class="guide-icon">✌️</span>
+            <div class="guide-info">
+              <div class="guide-name">TWO FINGERS</div>
+              <div class="guide-action">Grip — close end effector</div>
+            </div>
+          </div>
+
+          <div class="guide-row">
+            <span class="guide-icon">🤟</span>
+            <div class="guide-info">
+              <div class="guide-name">THREE FINGERS</div>
+              <div class="guide-action">Smart pick/release — picks when empty, releases when attached</div>
+            </div>
+          </div>
+
+          <div class="guide-row">
+            <span class="guide-icon">🖖</span>
+            <div class="guide-info">
+              <div class="guide-name">FOUR FINGERS</div>
+              <div class="guide-action">Strong grab assist — best for difficult pickup</div>
+            </div>
+          </div>
+
+          <div class="guide-row">
+            <span class="guide-icon">👍</span>
+            <div class="guide-info">
+              <div class="guide-name">THUMB UP</div>
+              <div class="guide-action">Toggle wrist roll ±90°</div>
+            </div>
+          </div>
+
+          <div class="guide-row">
+            <span class="guide-icon">☝️</span>
+            <div class="guide-info">
+              <div class="guide-name">POINTING</div>
+              <div class="guide-action">Fine aim — high-gain tracking</div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ── Control Dock ─────────────────────────────────────────────── -->
+      <div class="tele-section">
+        <div class="tele-section-title">CONTROL DOCK</div>
+        <div class="fallback-controls panel-dock" id="fallback-controls">
+          <button type="button" id="btn-toggle-manual" class="fallback-btn">MODE: GESTURE</button>
+          <button type="button" id="btn-auto-demo" class="fallback-btn">AUTO DEMO</button>
+          <button type="button" id="btn-grab" class="fallback-btn">GRAB</button>
+          <button type="button" id="btn-release" class="fallback-btn">RELEASE</button>
+          <button type="button" id="btn-reset-object" class="fallback-btn">RESET BOX</button>
+          <div class="fallback-help">Tip: Click box = grab, click floor = place (when attached)</div>
+        </div>
+      </div>
+
+      <!-- ── System Info ─────────────────────────────────────────────── -->
+      <div class="tele-section">
+        <div class="tele-section-title">SYSTEM</div>
+        <div style="display:flex;flex-direction:column;gap:4px;font-family:var(--font-data);font-size:9px;color:var(--text-secondary);">
+          <div style="display:flex;justify-content:space-between">
+            <span>ENGINE</span><span style="color:var(--cyan)">Three.js r128</span>
+          </div>
+          <div style="display:flex;justify-content:space-between">
+            <span>CV MODEL</span><span style="color:var(--cyan)">MediaPipe Hands</span>
+          </div>
+          <div style="display:flex;justify-content:space-between">
+            <span>LANDMARKS</span><span style="color:var(--cyan)">21 × 3D</span>
+          </div>
+          <div style="display:flex;justify-content:space-between">
+            <span>DOF</span><span style="color:var(--orange)">6-Axis Robot</span>
+          </div>
+          <div style="display:flex;justify-content:space-between">
+            <span>SMOOTHER</span><span style="color:var(--cyan)">EMA + Maj-Vote</span>
+          </div>
+          <div style="display:flex;justify-content:space-between">
+            <span>RENDER</span><span style="color:var(--green)">WebGL 2.0</span>
+          </div>
+        </div>
+      </div>
+
+    </aside>
+  </main>
+
+  <!-- ─────────────────────────────────────────────────────────────────────
+       FOOTER
+  ───────────────────────────────────────────────────────────────────────── -->
+  <footer class="app-footer">
+
+    <div class="footer-left">
+      <div class="footer-item">
+        <span class="label">MODE</span>
+        <span class="value text-cyan" id="ctrl-mode">GESTURE</span>
+      </div>
+      <div class="footer-divider"></div>
+      <div class="footer-item">
+        <span class="label">DOF</span>
+        <span class="value text-orange">6-AXIS</span>
+      </div>
+      <div class="footer-divider"></div>
+      <div class="footer-item">
+        <span class="label">RENDER</span>
+        <span class="value text-green">WEBGL</span>
+      </div>
+    </div>
+
+    <div class="footer-brand">AI HAND GESTURE ROBOTIC ARM SIMULATOR</div>
+
+    <div class="footer-right">
+      <div class="footer-item">
+        <span class="label">SHADOWS</span>
+        <span class="value text-green">PCF SOFT</span>
+      </div>
+      <div class="footer-divider"></div>
+      <div class="footer-item">
+        <span class="label">SMOOTHING</span>
+        <span class="value text-cyan">8-FRAME</span>
+      </div>
+      <div class="footer-divider"></div>
+      <div class="footer-item">
+        <span class="label">JOINTS</span>
+        <span class="value text-orange">LERP</span>
+      </div>
+    </div>
+
+  </footer>
+
+</div><!-- end .app-shell -->
+
+<!-- ── Loading overlay dismissal (after MediaPipe is ready) ──────────────── -->
+<script>
+  // Dismiss the loading overlay a bit after everything is running.
+  // The status-text change in main.js is the real signal; this is a fallback.
+  setTimeout(() => {
+    const overlay = document.getElementById('loading-overlay');
+    if (overlay) {
+      overlay.style.opacity = '0';
+      overlay.style.transition = 'opacity 0.6s ease';
+      setTimeout(() => { overlay.style.display = 'none'; }, 650);
+    }
+  }, 3000);
+</script>
+
+</body>
+</html>
